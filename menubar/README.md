@@ -92,9 +92,11 @@ xcrun stapler staple Pulse.app
 spctl --assess --type execute Pulse.app
 ```
 
-"Log In via Claude Code" (and Open Claude Code / Log In via Codex) opens Terminal with a
-temporary, self-deleting `.command` file that runs the command in your interactive login shell,
-so no Automation permission or Apple Events entitlement is needed.
+"Log In via Claude Code" / "Log In via Codex" run `claude auth login` / `codex login` directly
+(through your login shell, for its PATH): your browser opens, and Pulse refreshes when the login
+finishes. No Terminal window is involved, so shell startup files cannot swallow the command.
+"Open Claude Code" opens Terminal with a temporary, self-deleting `.command` file; neither path
+needs Automation permission or an Apple Events entitlement.
 
 ## Security & privacy
 
@@ -155,8 +157,8 @@ Each account lives in its own Claude Code profile — a separate `CLAUDE_CONFIG_
 Claude Code itself provides — so every account stays logged in, and Pulse only *reads* them.
 
 - **Add Account…** (`Accounts ▸`) asks for a short name, creates `~/.claude-<name>` (or adopts it if
-  it exists), records it in `$PULSE_HOME/accounts.json`, and opens Terminal with
-  `CLAUDE_CONFIG_DIR=~/.claude-<name> claude` so you can log in. Choose **Refresh Now** afterwards.
+  it exists), records it in `$PULSE_HOME/accounts.json`, and runs
+  `CLAUDE_CONFIG_DIR=~/.claude-<name> claude auth login`, which opens your browser to log in.
 - **Show in Menu Bar** picks which account the menu-bar title shows. Every other account gets its
   own `Claude · <name>` section in the dropdown, with its own login item when it needs one.
 - **Open Claude Code (<name>)** / **Copy Shell Alias (<name>)** start or set up a shell for that

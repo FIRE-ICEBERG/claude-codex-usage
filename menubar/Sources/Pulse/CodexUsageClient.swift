@@ -26,7 +26,7 @@ enum CodexUsageError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .credentialsNotFound: return "Could not read Codex credentials. Log in with Codex."
-        case .auth: return "Codex authentication expired. Log in again."
+        case .auth: return "Codex authentication expired"
         case .http(let code): return "Codex usage API error: HTTP \(code)"
         case .malformed: return "Malformed Codex usage response."
         }

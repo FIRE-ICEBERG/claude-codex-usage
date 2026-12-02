@@ -417,23 +417,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func login() {
-        openTerminal(command: claudeCommand(for: primary.profile))
+        let state = primary
+        runLogin(command: claudeCommand(for: state.profile) + " auth login") { [weak self] in
+            self?.refresh(state)
+        }
     }
 
     /// "Log In via Claude Code" under a non-primary profile's section.
     @objc func loginProfile(_ sender: NSMenuItem) {
         guard let state = state(for: sender) else { return }
-        openTerminal(command: claudeCommand(for: state.profile))
+        runLogin(command: claudeCommand(for: state.profile) + " auth login") { [weak self] in
+            self?.refresh(state)
+        }
     }
 
     @objc func loginCodex() {
-        openTerminal(command: "codex login")
+        runLogin(command: "codex login") { [weak self] in self?.refreshCodex() }
     }
 
-    /// Run `command` in a new Terminal window. It is handed over as a `.command` file rather than
-    /// typed in (AppleScript `do script`): typed text arrives before the new shell has finished
-    /// its startup files, and a slow or input-reading `.zshrc` swallows it — the line is echoed
-    /// but never runs. Opening a file also needs no Automation permission.
+    private var loginsRunning = Set<String>()
+
+    /// Run a browser-based login (`claude auth login`, `codex login`) as our own child process —
+    /// no Terminal. Every way of handing Terminal a command (`do script`, a `.command` file) ends
+    /// with Terminal *typing* it into a freshly started shell, and startup files that take or
+    /// flush input (p10k instant prompt, shell integrations) swallow it: the line is echoed but
+    /// never runs. The login shell is still used, non-interactively fed, for the user's PATH.
+    private func runLogin(command: String, onSuccess: @escaping () -> Void) {
+        guard loginsRunning.insert(command).inserted else { return }  // already waiting on the browser
+        // Output goes to a file, not a pipe: a daemon the startup files leave behind would hold a
+        // pipe open and a full one would block the login.
+        let log = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-login-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let finish = { [weak self] (ok: Bool, detail: String) in
+            self?.loginsRunning.remove(command)
+            try? FileManager.default.removeItem(at: log)
+            if ok { return onSuccess() }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Login did not finish"
+            alert.informativeText = """
+                Run "\(command)" in a terminal yourself, then choose Refresh Now.
+
+                (\(detail))
+                """
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        guard let out = try? FileHandle(forWritingTo: log) else { return finish(false, "Could not create a log file.") }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+        proc.arguments = ["-i", "-l", "-c", command]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ([env["PATH"] ?? "/usr/bin:/bin"] + fallbackBinDirs()).joined(separator: ":")
+        proc.environment = env
+        proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = out
+        proc.standardError = out
+        proc.terminationHandler = { proc in
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            let detail = proc.terminationStatus == 127  // the shell's "command not found"
+                ? (command.hasPrefix("codex") ? "Codex CLI was not found."
+                   : "Claude Code was not found. Install Claude Code (https://claude.com/claude-code) "
+                     + "or its VS Code extension, then try again.")
+                : loginFailureDetail(text)
+            DispatchQueue.main.async { finish(proc.terminationStatus == 0, detail) }
+        }
+        do { try proc.run() } catch { return finish(false, error.localizedDescription) }
+        // Nobody finished the browser flow: stop waiting so the item works again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { if proc.isRunning { proc.terminate() } }
+    }
+
+    /// Run `command` in a new Terminal window ("Open Claude Code" only; logins use `runLogin`).
+    /// ponytail: Terminal types the `.command` path into a new shell, so startup files that eat
+    /// input can swallow it (see `runLogin`). If that bites here too, hand Terminal a `.terminal`
+    /// settings file with `CommandString` instead.
     private func openTerminal(command: String) {
         let fail = { (detail: String) in
             let alert = NSAlert()
@@ -452,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("pulse-\(UUID().uuidString).command")
         do {
-            try terminalScript(command: command).write(to: file, atomically: true, encoding: .utf8)
+            try terminalScript(command: command, extraPath: fallbackBinDirs()).write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         } catch {
             return fail(error.localizedDescription)
@@ -1119,7 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = """
             Each account gets its own Claude Code profile (CLAUDE_CONFIG_DIR), so every account \
             stays logged in at the same time. Enter a short name, such as "personal" or "work". \
-            Claude Code then opens in Terminal so you can log in.
+            Your browser then opens so you can log in.
             """
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.placeholderString = "personal"
@@ -1150,13 +1209,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reloadProfiles()
         renderPrimaryFromCache()
         if let state = claudeStates.first(where: { $0.profile.id == id }) { refresh(state) }
-        openTerminal(command: claudeCommand(for: profile))
+        runLogin(command: claudeCommand(for: profile) + " auth login") { [weak self] in
+            guard let state = self?.claudeStates.first(where: { $0.profile.id == id }) else { return }
+            self?.refresh(state)
+        }
 
         let done = NSAlert()
         done.alertStyle = .informational
-        done.messageText = "Log in to \(label) in Terminal"
+        done.messageText = "Log in to \(label) in your browser"
         done.informativeText = """
-            When the login finishes, choose Refresh Now. To use this account from a shell later, \
+            Pulse refreshes when the login finishes. To use this account from a shell later, \
             add this alias to your shell profile:
 
             \(shellAlias(for: profile))
@@ -1195,15 +1257,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// What the "Login did not finish" alert quotes from a login command's output: its last few
+/// lines, without the escape sequences an interactive shell's startup prints. Pure.
+func loginFailureDetail(_ output: String) -> String {
+    let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+    let lines = plain.split(whereSeparator: \.isNewline)
+        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return lines.isEmpty ? "The command printed nothing." : lines.suffix(3).joined(separator: "\n")
+}
+
 /// The `.command` file `openTerminal` hands to Terminal. It deletes itself, then runs `command` in
 /// the user's interactive login shell — so `.zshrc` (and the PATH it sets up, e.g. `~/.local/bin`)
 /// is fully loaded first — and stays in that shell afterwards. Pure.
-func terminalScript(command: String) -> String {
+func terminalScript(command: String, extraPath: [String] = []) -> String {
     let shell = #""${SHELL:-/bin/zsh}""#
+    let path = extraPath.isEmpty ? "" : "PATH=\"$PATH\":\(shellQuote(extraPath.joined(separator: ":"))); export PATH\n"
     return """
         #!/bin/sh
         rm -f "$0"
-        cd "$HOME" || exit 1
+        \(path)        cd "$HOME" || exit 1
         exec \(shell) -i -l -c \(shellQuote("\(command); exec \(shell) -i -l"))
 
         """
@@ -2162,8 +2234,8 @@ if CommandLine.arguments.contains("--selftest") {
           "claudeStatusNotes: loading")
     check(claudeStatusNotes(hasValue: false, error: "usage API error: HTTP 429", loginNeeded: false, retryDelay: 300, stale: true)
           == ["usage API error: HTTP 429", formatRetryIn(300)], "claudeStatusNotes: transient, no value -> error + retry in")
-    check(claudeStatusNotes(hasValue: false, error: "Authentication expired. Log in again.", loginNeeded: true, retryDelay: 300, stale: true)
-          == ["Authentication expired. Log in again."], "claudeStatusNotes: auth -> error only (login item separate)")
+    check(claudeStatusNotes(hasValue: false, error: "Authentication expired", loginNeeded: true, retryDelay: 300, stale: true)
+          == ["Authentication expired"], "claudeStatusNotes: auth -> error only (login item separate)")
     check(claudeStatusNotes(hasValue: true, error: "x", loginNeeded: false, retryDelay: 60, stale: false) == []
           && claudeStatusNotes(hasValue: true, error: "x", loginNeeded: false, retryDelay: 60, stale: true)
           == ["⚠ Refresh failed — showing last value", "x"], "claudeStatusNotes: stale only once shouldShowStale")
@@ -2569,6 +2641,29 @@ if CommandLine.arguments.contains("--selftest") {
     check(terminalScript(command: "CLAUDE_CONFIG_DIR='/a b/.claude-w' claude").contains(
               #"exec "${SHELL:-/bin/zsh}" -i -l -c 'CLAUDE_CONFIG_DIR='\''/a b/.claude-w'\'' claude; exec "${SHELL:-/bin/zsh}" -i -l'"#),
           "terminalScript: command runs in an interactive login shell, quotes preserved")
+    check(terminalScript(command: "claude", extraPath: ["/a b", "/c"]).contains(#"PATH="$PATH":'/a b:/c'; export PATH"#)
+          && !terminalScript(command: "claude").contains("export PATH"),
+          "terminalScript: fallback dirs appended after the user's PATH")
+    do {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-bins-\(getpid())").path
+        let ext = "\(home)/.vscode/extensions"
+        for d in [".local/bin", ".vscode/extensions/anthropic.claude-code-1.0.0/resources/native-binary",
+                  ".vscode/extensions/anthropic.claude-code-2.0.0/resources/native-binary"] {
+            try? FileManager.default.createDirectory(atPath: "\(home)/\(d)", withIntermediateDirectories: true)
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)],
+            ofItemAtPath: "\(ext)/anthropic.claude-code-1.0.0/resources/native-binary")
+        let dirs = fallbackBinDirs(home: home)
+        check(dirs.first == "\(home)/.local/bin"
+              && dirs.contains("\(ext)/anthropic.claude-code-2.0.0/resources/native-binary")
+              && !dirs.contains { $0.contains("1.0.0") } && !dirs.contains("\(home)/.claude/local"),
+              "fallbackBinDirs: existing dirs only, newest extension bundle")
+        try? FileManager.default.removeItem(atPath: home)
+    }
+
+    check(loginFailureDetail("a\n\u{1B}[31mERROR\u{1B}[39m: b\n\n c \nd\n") == "ERROR: b\nc\nd"
+              && loginFailureDetail("") == "The command printed nothing.",
+          "loginFailureDetail: last three non-empty lines, escape sequences stripped")
 
     let roundTrip = try? parseProfiles(serializeProfiles([.makeDefault(), work]))
     check(roundTrip == [work], "accounts.json round trip drops the default and keeps the rest")

@@ -237,7 +237,7 @@ func readCredentials(home: ClaudeHome = claudeHome()) throws -> Credentials {
     if let c = pickFreshest(candidates) {
         return c
     }
-    throw CredentialsError.notFound("Could not read credentials. Log in with Claude Code.")
+    throw CredentialsError.notFound("No Claude Code login found")
 }
 
 /// Read just the OAuth accessToken (back-compat helper).

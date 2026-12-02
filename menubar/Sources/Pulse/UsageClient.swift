@@ -45,7 +45,7 @@ enum UsageError: Error, LocalizedError {
     case malformed
     var errorDescription: String? {
         switch self {
-        case .auth: return "Authentication expired. Log in again."
+        case .auth: return "Authentication expired"
         case .http(let c): return "usage API error: HTTP \(c)"
         case .rateLimited: return "usage API error: HTTP 429"
         case .malformed: return "Malformed usage response."

@@ -468,13 +468,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
         proc.arguments = ["-i", "-l", "-c", command]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ([env["PATH"] ?? "/usr/bin:/bin"] + fallbackBinDirs()).joined(separator: ":")
+        proc.environment = env
         proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = out
         proc.standardError = out
         proc.terminationHandler = { proc in
             let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-            DispatchQueue.main.async { finish(proc.terminationStatus == 0, loginFailureDetail(text)) }
+            let detail = proc.terminationStatus == 127  // the shell's "command not found"
+                ? (command.hasPrefix("codex") ? "Codex CLI was not found."
+                   : "Claude Code was not found. Install Claude Code (https://claude.com/claude-code) "
+                     + "or its VS Code extension, then try again.")
+                : loginFailureDetail(text)
+            DispatchQueue.main.async { finish(proc.terminationStatus == 0, detail) }
         }
         do { try proc.run() } catch { return finish(false, error.localizedDescription) }
         // Nobody finished the browser flow: stop waiting so the item works again.
@@ -503,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("pulse-\(UUID().uuidString).command")
         do {
-            try terminalScript(command: command).write(to: file, atomically: true, encoding: .utf8)
+            try terminalScript(command: command, extraPath: fallbackBinDirs()).write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         } catch {
             return fail(error.localizedDescription)
@@ -1261,12 +1269,13 @@ func loginFailureDetail(_ output: String) -> String {
 /// The `.command` file `openTerminal` hands to Terminal. It deletes itself, then runs `command` in
 /// the user's interactive login shell — so `.zshrc` (and the PATH it sets up, e.g. `~/.local/bin`)
 /// is fully loaded first — and stays in that shell afterwards. Pure.
-func terminalScript(command: String) -> String {
+func terminalScript(command: String, extraPath: [String] = []) -> String {
     let shell = #""${SHELL:-/bin/zsh}""#
+    let path = extraPath.isEmpty ? "" : "PATH=\"$PATH\":\(shellQuote(extraPath.joined(separator: ":"))); export PATH\n"
     return """
         #!/bin/sh
         rm -f "$0"
-        cd "$HOME" || exit 1
+        \(path)        cd "$HOME" || exit 1
         exec \(shell) -i -l -c \(shellQuote("\(command); exec \(shell) -i -l"))
 
         """
@@ -2632,6 +2641,25 @@ if CommandLine.arguments.contains("--selftest") {
     check(terminalScript(command: "CLAUDE_CONFIG_DIR='/a b/.claude-w' claude").contains(
               #"exec "${SHELL:-/bin/zsh}" -i -l -c 'CLAUDE_CONFIG_DIR='\''/a b/.claude-w'\'' claude; exec "${SHELL:-/bin/zsh}" -i -l'"#),
           "terminalScript: command runs in an interactive login shell, quotes preserved")
+    check(terminalScript(command: "claude", extraPath: ["/a b", "/c"]).contains(#"PATH="$PATH":'/a b:/c'; export PATH"#)
+          && !terminalScript(command: "claude").contains("export PATH"),
+          "terminalScript: fallback dirs appended after the user's PATH")
+    do {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-bins-\(getpid())").path
+        let ext = "\(home)/.vscode/extensions"
+        for d in [".local/bin", ".vscode/extensions/anthropic.claude-code-1.0.0/resources/native-binary",
+                  ".vscode/extensions/anthropic.claude-code-2.0.0/resources/native-binary"] {
+            try? FileManager.default.createDirectory(atPath: "\(home)/\(d)", withIntermediateDirectories: true)
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)],
+            ofItemAtPath: "\(ext)/anthropic.claude-code-1.0.0/resources/native-binary")
+        let dirs = fallbackBinDirs(home: home)
+        check(dirs.first == "\(home)/.local/bin"
+              && dirs.contains("\(ext)/anthropic.claude-code-2.0.0/resources/native-binary")
+              && !dirs.contains { $0.contains("1.0.0") } && !dirs.contains("\(home)/.claude/local"),
+              "fallbackBinDirs: existing dirs only, newest extension bundle")
+        try? FileManager.default.removeItem(atPath: home)
+    }
 
     check(loginFailureDetail("a\n\u{1B}[31mERROR\u{1B}[39m: b\n\n c \nd\n") == "ERROR: b\nc\nd"
               && loginFailureDetail("") == "The command printed nothing.",

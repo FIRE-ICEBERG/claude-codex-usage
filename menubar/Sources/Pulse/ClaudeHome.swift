@@ -184,6 +184,27 @@ func claudeCommand(for profile: ClaudeProfile) -> String {
     profile.home.custom ? "CLAUDE_CONFIG_DIR=\(shellQuote(profile.home.configDir)) claude" : "claude"
 }
 
+/// Where `claude` (or `codex`) is often installed without being on the login shell's PATH — most
+/// often a VS Code-only setup, whose extension bundles its own `claude`. Pulse appends these
+/// *after* the shell's PATH (`runLogin`, `terminalScript`), so a user's own install always wins.
+/// Existing directories only; for each IDE, only its newest Claude Code extension.
+func fallbackBinDirs(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> [String] {
+    let fm = FileManager.default
+    var dirs = ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
+    for ide in [".vscode", ".vscode-insiders", ".cursor", ".windsurf"] {
+        let root = "\(home)/\(ide)/extensions"
+        let bundles = ((try? fm.contentsOfDirectory(atPath: root)) ?? [])
+            .filter { $0.hasPrefix("anthropic.claude-code-") }
+            .map { "\(root)/\($0)/resources/native-binary" }
+        if let newest = bundles.max(by: { modified($0) < modified($1) }) { dirs.append(newest) }
+    }
+    return dirs.filter { var isDir: ObjCBool = false; return fm.fileExists(atPath: $0, isDirectory: &isDir) && isDir.boolValue }
+
+    func modified(_ path: String) -> Date {
+        (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantPast
+    }
+}
+
 /// `alias claude-work="CLAUDE_CONFIG_DIR='/Users/me/.claude-work' claude"` for the user's shell rc.
 func shellAlias(for profile: ClaudeProfile) -> String {
     "alias claude-\(profile.id)=\"\(claudeCommand(for: profile))\""

@@ -93,7 +93,8 @@ spctl --assess --type execute Pulse.app
 ```
 
 "Log In via Claude Code" / "Log In via Codex" run `claude auth login` / `codex login` directly
-(through your login shell, for its PATH): your browser opens, and Pulse refreshes when the login
+(through your login shell, for its PATH; if `claude` is not on it, Pulse also looks in
+`~/.local/bin`, Homebrew, and the `claude` bundled with the VS Code / Cursor extension): your browser opens, and Pulse refreshes when the login
 finishes. No Terminal window is involved, so shell startup files cannot swallow the command.
 "Open Claude Code" opens Terminal with a temporary, self-deleting `.command` file; neither path
 needs Automation permission or an Apple Events entitlement.
